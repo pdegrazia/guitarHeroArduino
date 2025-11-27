@@ -42,10 +42,9 @@ unsigned long interval = 200; // 200 milliseconds
 unsigned long spawnInterval = 2000;
 int score = 0;
 int lives = 3;
-bool gameOver = false;
-bool gameStarted = false;
 unsigned long clickTimer = 0;
 unsigned long gameOverStartTime = 0;
+unsigned int spawnNumber = 0;
 
 //buttons
 const int buttonPins[4] = {16, 17, 25, 21}; // Adjust pins as needed
@@ -60,18 +59,31 @@ int currentButtonState = 1;
 
 const int tolerance = 100;
 
-const unsigned long gracePeriod = 300; // milliseconds
+unsigned long gracePeriod = 200; // milliseconds
 unsigned long graceStartTime[4] = {0, 0, 0, 0};
 bool graceActive[4] = {false, false, false, false};
 bool graceHitRegistered[4] = {false, false, false, false};
 
-const unsigned long holdThreshold = 800; // 2 seconds
+const unsigned long holdThreshold = 400; // 2 seconds
 unsigned long buttonHoldStart[4] = {0, 0, 0, 0};
 bool buttonHeldTooLong[4] = {false, false, false, false};
 
+//melody
+// notes
+int melody[] = {
+  262, 196, 196, 220, 196, 0, 247, 262
+};
+
+// note durations: 4 = quarter note, 8 = eighth note, etc.:
+int noteDurations[] = {
+  4, 8, 8, 4, 4, 4, 4, 4
+};
+
 const int BUZZER_PIN = 13;
 
-enum GameState { WAITING, COUNTDOWN, PLAYING };
+bool hasMelodyPlayed = false;
+
+enum GameState { WAITING, COUNTDOWN, PLAYING , GAME_OVER};
 GameState gameState = WAITING;
 
 unsigned long countdownStartTime = 0;
@@ -90,40 +102,10 @@ void flashAllStrips(CRGB color, int brightness = 255) {
   FastLED.show();
 }
 
-int gameOverMelody[] = {392, 330, 294, 262, 196}; // G4 → E4 → D4 → C4 → G3
-int gameOverDurations[] = {4, 4, 4, 4, 2}; // Last note is longer
-
-int gameOverNote = 0;
-unsigned long gameOverNoteStart = 0;
-bool isGameOverMelodyPlaying = false;
-
-void startGameOverMelody() {
-  gameOverNote = 0;
-  isGameOverMelodyPlaying = true;
-  gameOverNoteStart = millis();
-  int duration = 1000 / gameOverDurations[gameOverNote];
-  tone(BUZZER_PIN, gameOverMelody[gameOverNote], duration);
-}
-
-void updateGameOverMelody() {
-  if (isGameOverMelodyPlaying) {
-    int duration = 1000 / gameOverDurations[gameOverNote];
-    if (millis() - gameOverNoteStart > duration * 1.3) {
-      gameOverNote++;
-      if (gameOverNote < sizeof(gameOverMelody) / sizeof(gameOverMelody[0])) {
-        gameOverNoteStart = millis();
-        tone(BUZZER_PIN, gameOverMelody[gameOverNote], duration);
-      } else {
-        noTone(BUZZER_PIN);
-        isGameOverMelodyPlaying = false;
-      }
-    }
-  }
-}
-
 void setup() {
-  //remove when done with development, this is slowing down execution
-  Serial.begin(9600);
+  //comment out when done with development, this is slowing down execution
+  // Serial.begin(9600);
+
   for (int i = 0; i < 4; i++) {
     pinMode(buttonPins[i], INPUT_PULLUP);
   }
@@ -175,9 +157,7 @@ void loop() {
         FastLED.show();
 
         if (lives <= 0) {
-          gameOver = true;
-          gameStarted = false;
-          gameState = WAITING;
+          gameState = GAME_OVER;
           interval = 200;
           spawnInterval = 2000;
           gameOverStartTime = millis();
@@ -196,7 +176,7 @@ void loop() {
   }
 
 
-  if (gameState == WAITING && !gameOver) {
+  if (gameState == WAITING) {
     if (display.displayAnimate()) {
       display.displayScroll("Press button to start", PA_LEFT, PA_SCROLL_LEFT, 100);
     }
@@ -243,8 +223,6 @@ void loop() {
       countdownStartTime = millis();
     } else if (elapsed > 1000 && countdownStep == 4) {
       gameState = PLAYING;
-      gameStarted = true;
-      gameOver = false;
       score = 0;
       lives = 3;
       interval = 200;
@@ -269,8 +247,7 @@ void loop() {
     }
   }
  
-  if (gameStarted && !gameOver) {
-    // startMelody();
+  if (gameState== PLAYING) {
     if (millis() - lastUpdate >= interval) {
       tone(BUZZER_PIN, 1000); // 1 kHz tone
       delay(30);
@@ -338,9 +315,14 @@ void loop() {
             noTone(BUZZER_PIN);
             if (score > 0 && score % 3 == 0) {
               interval = interval - 5;
+              gracePeriod = interval;
+              spawnInterval = spawnInterval - 100;
             }
-            if (score > 0 && score % 5 == 0) {
-              spawnInterval = spawnInterval - 200;
+            // if (score > 0 && score % 3 == 0) {
+              
+            // }
+            if (score == 20) {
+              spawnNumber = 1;
             }
           }
         } else {
@@ -357,19 +339,10 @@ void loop() {
             FastLED.show();
 
             if (lives <= 0 && gameState == PLAYING) {
-              gameOver = true;
-              gameStarted = false;
-              gameState = WAITING;
+              gameState = GAME_OVER;
               interval = 200;
               spawnInterval = 2000;
-              // gameOverStartTime = millis();
-              // fill_solid(stripOne, numCols, CRGB::Black);
-              // fill_solid(stripTwo, numCols, CRGB::Black);
-              // fill_solid(stripThree, numCols, CRGB::Black);
-              // fill_solid(stripFour, numCols, CRGB::Black);
-              // FastLED.show();
-
-              // startGameOverMelody(); // 🎵 Trigger jingle
+              gracePeriod = 200;
             }
           }
           graceActive[r] = false;
@@ -377,46 +350,58 @@ void loop() {
       }
     }
 
-    if (gameOver) {
-        // gameOverStartTime = millis();
+    if (millis() - spawnTimer > spawnInterval){
+      spawnTimer = millis();
+      int row;
+      for (int rowToSpawn = 0; rowToSpawn<=spawnNumber; rowToSpawn++){
+        row = random(0, numRows);
+        if (positionArray[row][0] == 0) {
+          positionArray[row][0] = 1;
+        }  
+      }
+    }
+  }
+
+  if (gameState == GAME_OVER){
         fill_solid(stripOne, numCols, CRGB::Black);
         fill_solid(stripTwo, numCols, CRGB::Black);
         fill_solid(stripThree, numCols, CRGB::Black);
         fill_solid(stripFour, numCols, CRGB::Black);
         FastLED.show();
 
-        startGameOverMelody(); // 🎵 Trigger jingle
-        // updateGameOverMelody(); // 🎵 Continue jingle
+        sprintf(scoreStr, "%d", score);
+        display.displayText(scoreStr, PA_CENTER, 0, 0, PA_PRINT, PA_NO_EFFECT);
 
-      unsigned long elapsed = millis() - gameOverStartTime;
-      static unsigned long lastFlash = 0;
-      static bool showScore = false;
+        if (!hasMelodyPlayed){
+          for (int thisNote = 0; thisNote < 8; thisNote++) {
 
-      if (elapsed < 5000) {
-        if (millis() - lastFlash > 500) {
-          lastFlash = millis();
-          showScore = !showScore;
-          display.displayClear();
-          if (showScore) {
-            sprintf(scoreStr, "%d", score);
-            display.displayText(scoreStr, PA_CENTER, 0, 0, PA_PRINT, PA_NO_EFFECT);
-          } else {
-            display.displayText("Game Over", PA_CENTER, 0, 0, PA_PRINT, PA_NO_EFFECT);
+            // to calculate the note duration, take one second divided by the note type.
+
+            //e.g. quarter note = 1000 / 4, eighth note = 1000/8, etc.
+
+            int noteDuration = 1000 / noteDurations[thisNote];
+
+            tone(BUZZER_PIN, melody[thisNote], noteDuration);
+
+            // to distinguish the notes, set a minimum time between them.
+
+            // the note's duration + 30% seems to work well:
+
+            int pauseBetweenNotes = noteDuration * 1.30;
+
+            delay(pauseBetweenNotes);
+
+            // stop the tone playing:
+
+            noTone(8);
+
           }
+          hasMelodyPlayed = true;
         }
-      } else {
-        gameOver = false;
-        display.displayClear();
-        display.displayScroll("Press button to start", PA_LEFT, PA_SCROLL_LEFT, 100);
-      }
-    }
 
-    if (millis() - spawnTimer > spawnInterval){
-      spawnTimer = millis();
-      int row = random(0, numRows);
-      if (positionArray[row][0] == 0) {
-        positionArray[row][0] = 1;
-      }
-    }
+        if (digitalRead(startButtonPin) == LOW) {
+          gameState = WAITING;
+          hasMelodyPlayed = false;
+        }
   }
 }
